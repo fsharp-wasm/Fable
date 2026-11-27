@@ -2326,8 +2326,24 @@ let tuples (com: ICompiler) (ctx: Context) r (t: Type) (i: CallInfo) (thisArg: E
     | "ToTuple", _ -> changeKind false args
     | _ -> None
 
+/// fsharp-wasm: two-dimensional arrays (`'T[,]`, the `Array2D` module, `a.[i, j]`) exist for the WasmGC target only, as calls of its `Array2D` library by name
+/// (`Array2D_create`, `Array2D_get`, …: the selector is what the back end dispatches on).  Any other target answers as before: not supported.
+let array2D (com: ICompiler) r (t: Type) (i: CallInfo) (name: string) (args: Expr list) =
+    if com.Options.Language = WasmGc then
+        Helper.LibCall(com, "Array2D", "Array2D_" + Naming.lowerFirst name, t, args, i.SignatureArgTypes, ?loc = r)
+        |> Some
+    else
+        None
+
 let arrays (com: ICompiler) (ctx: Context) r (t: Type) (i: CallInfo) (thisArg: Expr option) (args: Expr list) =
+    let isArrayOfRank2 (arr: Expr) =
+        match arr.Type with
+        | DeclaredType(ref, _) -> ref.FullName.StartsWith("System.Array`", System.StringComparison.Ordinal)
+        | _ -> false
+
     match i.CompiledName, thisArg, args with
+    // fsharp-wasm: `a.GetLength 0`, `a.Length` of a two-dimensional array
+    | _, Some arr, _ when isArrayOfRank2 arr -> array2D com r t i i.CompiledName (arr :: args)
     | "get_Length", Some arg, _ -> getFieldWith r t arg "length" |> Some
     | "get_Item", Some arg, [ idx ] -> getExpr r t arg idx |> Some
     | "set_Item", Some arg, [ idx; value ] -> setExpr r arg idx value |> Some
@@ -2354,6 +2370,9 @@ let arrays (com: ICompiler) (ctx: Context) r (t: Type) (i: CallInfo) (thisArg: E
 let arrayGetItem (com: ICompiler) r (t: Type) (args: Expr list) (signatureArgTypes: Type list) =
     Helper.LibCall(com, "Array", "item", t, args, signatureArgTypes, ?loc = r)
     |> Some
+
+let array2DModule (com: ICompiler) (_: Context) r (t: Type) (i: CallInfo) (_: Expr option) (args: Expr list) =
+    array2D com r t i i.CompiledName args
 
 let arrayModule (com: ICompiler) (ctx: Context) r (t: Type) (i: CallInfo) (_: Expr option) (args: Expr list) =
     let newArrayAlloc size t =
@@ -2968,6 +2987,8 @@ let intrinsicFunctions (com: ICompiler) (ctx: Context) r t (i: CallInfo) (thisAr
         |> Some
     | "MakeDecimal", _, _ -> decimals com ctx r t i thisArg args
     | "GetString", _, [ ar; idx ] -> getExpr r t ar idx |> Some
+    | "GetArray2D", _, [ ar; row; col ] -> array2D com r t i "get" [ ar; row; col ]
+    | "SetArray2D", _, [ ar; row; col; value ] -> array2D com r t i "set" [ ar; row; col; value ]
     | "GetArray", _, [ ar; idx ] -> arrayGetItem com r t [ idx; ar ] (i.SignatureArgTypes |> List.rev)
     | "SetArray", _, [ ar; idx; value ] -> setExpr r ar idx value |> Some
     | ("GetArraySlice" | "GetStringSlice"), None, [ ar; lower; upper ] ->
@@ -4726,6 +4747,7 @@ let private replacedModules =
             // TODO: Other languages may want to implement it
             "Microsoft.FSharp.Collections.ArrayModule.Parallel", arrayModule
             "Microsoft.FSharp.Collections.ArrayModule", arrayModule
+            "Microsoft.FSharp.Collections.Array2DModule", array2DModule
             "Microsoft.FSharp.Collections.ListModule", listModule
             "Microsoft.FSharp.Collections.HashIdentity", fsharpModule
             "Microsoft.FSharp.Collections.ComparisonIdentity", fsharpModule

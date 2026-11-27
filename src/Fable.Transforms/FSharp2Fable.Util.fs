@@ -1670,10 +1670,14 @@ module TypeHelpers =
 
     let makeTypeFromDef withConstraints ctxTypeArgs (genArgs: IList<FSharpType>) (tdef: FSharpEntity) =
         if tdef.IsArrayType then
-            Fable.Array(
-                makeTypeGenArgsWithConstraints withConstraints ctxTypeArgs genArgs |> List.head,
-                Fable.MutableArray
-            )
+            let elementType = makeTypeGenArgsWithConstraints withConstraints ctxTypeArgs genArgs |> List.head
+
+            // fsharp-wasm: an array of rank 2 (`'T[,]`) is a type of its own, as in .NET, so that the WasmGC target can implement it (its `Array2D` library);
+            // it was a one-dimensional array of the element type, which nothing could index
+            if tdef.ArrayRank > 1 then
+                makeDeclaredType "System.Runtime" [ elementType ] ("System.Array`" + string<int> tdef.ArrayRank)
+            else
+                Fable.Array(elementType, Fable.MutableArray)
         elif tdef.IsDelegate then
             makeTypeFromDelegate withConstraints ctxTypeArgs genArgs tdef
         elif tdef.IsEnum then
