@@ -1787,8 +1787,10 @@ module TypeHelpers =
             else
                 Fable.Any // failwithf "Unexpected non-declared F# type: %A" t
 
+        // fsharp-wasm: `string | null` is the same value as `string` for the WasmGC target (every reference can be null there); the wrapper would only make
+        // `string | null` a type that nothing in the back end compares equal to `string`
         if
-            Compiler.CheckNulls && t.HasNullAnnotation // || t.IsNullAmbivalent
+            Compiler.CheckNulls && t.HasNullAnnotation && Compiler.Language <> WasmGc // || t.IsNullAmbivalent
         then
             Fable.Nullable(typ, false)
         else
