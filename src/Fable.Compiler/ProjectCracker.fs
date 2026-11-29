@@ -782,6 +782,16 @@ let removeFilesInObjFolder (sourceFiles: string array) =
     let reg = Regex(@"[\\\/]obj[\\\/]")
     sourceFiles |> Array.filter (reg.IsMatch >> not)
 
+/// WasmGC: the sources of the base library (FSharp.Wasm.Core, a checkout of it or its package) come first.
+/// Its Dictionary, HashSet and the other collections shadow the BCL's, so a file that is compiled before them is checked
+/// against the BCL types and the program breaks later, in the back end. A program names the library through the props
+/// file of the package (or of the checkout), and those files land in the list of the project, behind the sources of the
+/// packages it uses, whose files are compiled first. The files of the library keep the order they had among themselves.
+let hoistWasmCoreSources (sourceFiles: string array) =
+    let reg = Regex(@"[\\\/]FSharp\.Wasm\.Core[\\\/]", RegexOptions.IgnoreCase)
+    let core, others = sourceFiles |> Array.partition reg.IsMatch
+    Array.append core others
+
 let loadPrecompiledInfo (opts: CrackerOptions) otherOptions sourceFiles =
     // Sources in fable_modules correspond to packages and they're qualified with the version
     // (e.g. fable_modules/Fable.Promise.2.1.0/Promise.fs) so we assume they're the same wherever they are
@@ -986,6 +996,7 @@ let getFullProjectOpts (resolver: ProjectCrackerResolver) (opts: CrackerOptions)
             pkgSources @ refSources @ mainProj.SourceFiles
             |> List.toArray
             |> removeFilesInObjFolder
+            |> hoistWasmCoreSources
 
         let refOptions =
             projRefs |> List.collect (fun x -> x.OtherCompilerOptions) |> List.toArray
