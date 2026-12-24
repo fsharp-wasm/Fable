@@ -174,7 +174,7 @@ Exception:
                     "/restore"
 
             let arguments =
-                $"%s{restoreArg} /t:%s{targets} %s{properties} --getItem:FscCommandLineArgs --getItem:ProjectReference --getProperty:OutputType -warnAsMessage:NU1608"
+                $"%s{restoreArg} /t:%s{targets} %s{properties} --getItem:FscCommandLineArgs --getItem:ProjectReference --getItem:ReferencePathWithRefAssemblies --getProperty:OutputType -warnAsMessage:NU1608"
 
             let! json =
                 dotnet_msbuild_with_defines options.RootDir fsproj.FullName arguments options.FableOptions.Define
@@ -217,12 +217,26 @@ Exception:
                     )
                     |> Seq.toArray
 
+                let referenceAssemblies =
+                    items.GetProperty("ReferencePathWithRefAssemblies").EnumerateArray()
+                    |> Seq.choose (fun arg ->
+                        match arg.TryGetProperty "MSBuildSourceProjectFile" with
+                        | true, source ->
+                            let project: string = source.GetString() |> Option.ofObj |> Option.defaultValue ""
+                            let dll = arg.GetProperty("Identity").GetString() |> Option.ofObj |> Option.defaultValue ""
+
+                            Some(Path.normalizeFullPath project, Path.GetFileNameWithoutExtension dll)
+                        | _ -> None
+                    )
+                    |> dict
+
                 let outputType = properties.GetProperty("OutputType").GetString() |> Option.ofObj |> Option.defaultValue ""
 
                 return
                     {
                         ProjectOptions = options
                         ProjectReferences = projectReferences
+                        ReferenceAssemblies = referenceAssemblies
                         OutputType = Some outputType
                         TargetFramework = Some targetFramework
                     }
