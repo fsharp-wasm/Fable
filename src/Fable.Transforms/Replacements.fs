@@ -78,6 +78,13 @@ let (|TypedArrayCompatible|_|) (com: Compiler) (arrayKind: ArrayKind) t =
 let error com msg =
     Helper.LibCall(com, "Util", "Exception", Any, [ msg ], isConstructor = true)
 
+/// WasmGC tells exceptions apart by their classes: the F# operators that raise a .NET exception raise that class there.
+let private systemError (com: ICompiler) name msg =
+    if com.Options.Language = WasmGc then
+        Helper.LibCall(com, "System", name, Any, [ msg ], isConstructor = true)
+    else
+        error com msg
+
 let coreModFor =
     function
     | BclGuid -> "Guid"
@@ -1557,16 +1564,19 @@ let operators (com: ICompiler) (ctx: Context) r t (i: CallInfo) (thisArg: Expr o
     // Strings
     | ("PrintFormatToString" | "PrintFormatToStringThen" | "PrintFormat" | "PrintFormatLine" | "PrintFormatToError" | "PrintFormatLineToError" | "PrintFormatThen" | "PrintFormatToStringThenFail" | "PrintFormatToStringBuilder" | "PrintFormatToStringBuilderThen"), // Printf.kbprintf
       _ -> fsFormat com ctx r t i thisArg args
+    | "NullArg", [ name ] when com.Options.Language = WasmGc ->
+        let msg = add (str "Value cannot be null. (Parameter '") (add name (str "')"))
+        makeThrow r t (systemError com "ArgumentNullException" msg) |> Some
     | ("Failure" | "FailurePattern" | "LazyPattern" | "Lock" | "NullArg" | "Using"), _ ->
         fsharpModule com ctx r t i thisArg args
     | ("IsNull" | "IsNotNull" | "IsNullV" | "NonNull" | "NonNullV" | "NullMatchPattern" | "NullValueMatchPattern" | "NonNullQuickPattern" | "NonNullQuickValuePattern" | "WithNull" | "WithNullV" | "NullV" | "NullArgCheck"),
       _ -> fsharpModule com ctx r t i thisArg args
     // Exceptions
-    | "FailWith", [ msg ]
-    | "InvalidOp", [ msg ] -> makeThrow r t (error com msg) |> Some
+    | "FailWith", [ msg ] -> makeThrow r t (error com msg) |> Some
+    | "InvalidOp", [ msg ] -> makeThrow r t (systemError com "InvalidOperationException" msg) |> Some
     | "InvalidArg", [ argName; msg ] ->
         let msg = add msg (add (add (str " (Parameter '") argName) (str "')"))
-        makeThrow r t (error com msg) |> Some
+        makeThrow r t (systemError com "ArgumentException" msg) |> Some
     | "Raise", [ arg ] -> makeThrow r t arg |> Some
     | "Reraise", _ ->
         match ctx.CaughtException with
@@ -2583,7 +2593,10 @@ let optionModule isStruct (com: ICompiler) (ctx: Context) r (t: Type) (i: CallIn
 
     match i.CompiledName, args with
     | "None", _ -> NewOption(None, t, isStruct) |> makeValue r |> Some
-    | "GetValue", [ c ] -> Helper.LibCall(com, "Option", "value", t, args, ?loc = r) |> Some
+    // `Option.get None` raises another exception on .NET than `None.Value`: WasmGC needs to know which of the two it is
+    | "GetValue", [ c ] ->
+        let selector = if com.Options.Language = WasmGc then "get" else "value"
+        Helper.LibCall(com, "Option", selector, t, args, ?loc = r) |> Some
     | ("OfObj" | "OfNullable"), _ ->
         Helper.LibCall(com, "Option", "ofNullable", t, args, genArgs = i.GenericArgs, ?loc = r)
         |> Some
