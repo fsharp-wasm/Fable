@@ -66,6 +66,8 @@ type ProjectOptionsResponse =
     {
         ProjectOptions: string array
         ProjectReferences: string array
+        /// The assembly of each referenced project (by the project's normalized path): its name need not be the name of the project file.
+        ReferenceAssemblies: System.Collections.Generic.IDictionary<string, string>
         OutputType: string option
         TargetFramework: string option
     }

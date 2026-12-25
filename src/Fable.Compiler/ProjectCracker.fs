@@ -184,6 +184,8 @@ type ProjectOptionsResponse =
     {
         ProjectOptions: string array
         ProjectReferences: string array
+        /// The assembly of each referenced project (by the project's normalized path): its name need not be the name of the project file.
+        ReferenceAssemblies: IDictionary<string, string>
         OutputType: string option
         TargetFramework: string option
     }
@@ -469,8 +471,18 @@ let private extractUsefulOptionsAndSources
     else
         (Path.normalizeFullPath line) :: accSources, accOptions
 
-let excludeProjRef (opts: CrackerOptions) (dllRefs: IDictionary<string, string>) (projRef: string) =
+let excludeProjRef
+    (opts: CrackerOptions)
+    (dllRefs: IDictionary<string, string>)
+    (assemblies: IDictionary<string, string>)
+    (projRef: string)
+    =
     let projName = Path.GetFileNameWithoutExtension(projRef)
+
+    let dllName =
+        match assemblies.TryGetValue(Path.normalizeFullPath projRef) with
+        | true, name -> name
+        | _ -> projName
 
     let isExcluded =
         opts.Exclude
@@ -480,13 +492,13 @@ let excludeProjRef (opts: CrackerOptions) (dllRefs: IDictionary<string, string>)
 
     if isExcluded then
         try
-            opts.BuildDll(dllRefs[projName])
+            opts.BuildDll(dllRefs[dllName])
         with e ->
             Log.always ("Couldn't build " + projName + ": " + e.Message)
 
         None
     else
-        let _removed = dllRefs.Remove(projName)
+        let _removed = dllRefs.Remove(dllName)
         // if not removed then
         //     Log.always("Couldn't remove project reference " + projName + " from dll references")
         Path.normalizeFullPath projRef |> Some
@@ -530,7 +542,7 @@ let getCrackedMainFsproj (opts: CrackerOptions) (projectOptionsResponse: Project
         SourceFiles = sourceFiles
         ProjectReferences =
             projectOptionsResponse.ProjectReferences
-            |> Array.choose (excludeProjRef opts dllRefs)
+            |> Array.choose (excludeProjRef opts dllRefs projectOptionsResponse.ReferenceAssemblies)
             |> Array.toList
         DllReferences = dllRefs
         PackageReferences = fablePkgs
@@ -557,6 +569,7 @@ let getProjectOptionsFromScript (opts: CrackerOptions) : CrackedFsproj =
         {
             ProjectOptions = projOpts
             ProjectReferences = Array.empty
+            ReferenceAssemblies = dict []
             TargetFramework = None
             OutputType = None
         }
@@ -586,7 +599,7 @@ let crackReferenceProject
         SourceFiles = sourceFiles
         ProjectReferences =
             projectOptionsResponse.ProjectReferences
-            |> Array.choose (excludeProjRef opts dllRefs)
+            |> Array.choose (excludeProjRef opts dllRefs projectOptionsResponse.ReferenceAssemblies)
             |> Array.toList
         DllReferences = Dictionary()
         PackageReferences = []
