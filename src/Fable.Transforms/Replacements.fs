@@ -2467,6 +2467,30 @@ let lists (com: ICompiler) (ctx: Context) r (t: Type) (i: CallInfo) (thisArg: Ex
         |> Some
     | _ -> None
 
+/// fsharp-wasm: `String.map`, `mapi`, `filter`, `collect` and `init` are JavaScript in `stringModule` (an array method over `join`, or a function of its String library,
+/// which the WasmGC target does not have).  There they are the Array functions over the characters or the pieces, and the string made of what comes out.
+let private stringModuleOfTarget (com: ICompiler) (ctx: Context) r t (i: CallInfo) thisArg (args: Expr list) =
+    let array (name: string) (generics: Type list) (element: Type) (args: Expr list) =
+        let info =
+            { i with
+                CompiledName = name
+                SignatureArgTypes = args |> List.map (fun a -> a.Type)
+                GenericArgs = generics
+            }
+
+        arrayModule com ctx r (Array(element, MutableArray)) info None args
+
+    let chars () = List.replaceLast stringToCharArray args
+    let ofChars e = emitExpr r t [ e ] "$0.join('')"
+    let ofPieces e = Helper.LibCall(com, "String", "join", t, [ makeStrConst ""; e ])
+
+    match com.Options.Language, i.CompiledName with
+    | WasmGc, ("Map" | "MapIndexed" as name) -> array name [ Char; Char ] Char (chars ()) |> Option.map ofChars
+    | WasmGc, "Filter" -> array "Filter" [ Char ] Char (chars ()) |> Option.map ofChars
+    | WasmGc, "Collect" -> array "Map" [ Char; String ] String (chars ()) |> Option.map ofPieces
+    | WasmGc, "Initialize" -> array "Initialize" [ String ] String args |> Option.map ofPieces
+    | _ -> stringModule com ctx r t i thisArg args
+
 let listModule (com: ICompiler) (ctx: Context) r (t: Type) (i: CallInfo) (_: Expr option) (args: Expr list) =
     match i.CompiledName, args with
     | "IsEmpty", [ x ] -> Test(x, ListTest false, r) |> Some
@@ -4750,7 +4774,7 @@ let private replacedModules =
             "System.Runtime.ExceptionServices.ExceptionDispatchInfo", exceptionDispatchInfo
             Types.char, chars
             Types.string, strings
-            "Microsoft.FSharp.Core.StringModule", stringModule
+            "Microsoft.FSharp.Core.StringModule", stringModuleOfTarget
             "System.FormattableString", formattableString
             "System.Runtime.CompilerServices.FormattableStringFactory", formattableString
             "System.Text.StringBuilder", bclType
