@@ -4756,6 +4756,29 @@ let tryField com returnTyp ownerTyp fieldName =
         | _ -> None
     | _ -> None
 
+/// `Operators.Checked`: for WebAssembly GC the integer operators and conversions stay calls, which the back end compiles with
+/// their overflow checks; elsewhere they are the unchecked ones.
+let private checkedOperators (com: ICompiler) (ctx: Context) r t (i: CallInfo) (thisArg: Expr option) (args: Expr list) =
+    let isPrimitive typ =
+        match typ with
+        | Char
+        | Number((Int8 | UInt8 | Int16 | UInt16 | Int32 | UInt32 | Int64 | UInt64 | Float32 | Float64), _) -> true
+        | _ -> false
+
+    let isInteger typ =
+        match typ with
+        | Number((Float32 | Float64), _) -> false
+        | _ -> isPrimitive typ
+
+    match com.Options.Language, i.CompiledName with
+    | WasmGc,
+      ("op_Addition" | "op_Subtraction" | "op_Multiply" | "op_UnaryNegation" | "ToSByte" | "ToByte" | "ToInt8" | "ToUInt8" | "ToInt16" | "ToUInt16" | "ToInt" | "ToInt32" | "ToUInt" | "ToUInt32" | "ToInt64" | "ToUInt64" | "ToChar") when
+        isInteger t && args |> List.forall (fun arg -> isPrimitive arg.Type)
+        ->
+        Helper.LibCall(com, "Checked", i.CompiledName, t, args, i.SignatureArgTypes, ?loc = r)
+        |> Some
+    | _ -> operators com ctx r t i thisArg args
+
 let private replacedModules =
     dict
         [
@@ -4763,7 +4786,7 @@ let private replacedModules =
             "System.MathF", operators
             "System.Numerics.BitOperations", bitOperations
             "Microsoft.FSharp.Core.Operators", operators
-            "Microsoft.FSharp.Core.Operators.Checked", operators
+            "Microsoft.FSharp.Core.Operators.Checked", checkedOperators
             "Microsoft.FSharp.Core.Operators.Unchecked", unchecked
             "Microsoft.FSharp.Core.Operators.OperatorIntrinsics", intrinsicFunctions
             "Microsoft.FSharp.Core.ExtraTopLevelOperators", operators
