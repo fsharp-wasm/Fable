@@ -805,6 +805,40 @@ let hoistWasmCoreSources (sourceFiles: string array) =
     let core, others = sourceFiles |> Array.partition reg.IsMatch
     Array.append core others
 
+/// A package's sources at one version, as NuGet gives .NET one of its assembly: the main project's. A referenced project is restored on its own as well, and
+/// what the props file of a package adds to it (FSharp.Wasm.Core's sources) is at the version that restore chose; where it is not the main project's, the file
+/// stands for the main project's files of that package. A package is the folder above a file that holds its nuspec.
+let unifyPackageSources (mainSources: string list) (sourceFiles: string list) =
+    let rec packageOf (dir: string) =
+        match dir with
+        | null -> None
+        | _ ->
+            match IO.Path.GetFileName(IO.Path.GetDirectoryName dir) with
+            | null
+            | "" -> None
+            | id when IO.File.Exists(IO.Path.Combine(dir, id + ".nuspec")) -> Some(id, dir)
+            | _ -> packageOf (IO.Path.GetDirectoryName dir)
+
+    let packageOf (file: string) =
+        packageOf (IO.Path.GetDirectoryName file)
+
+    let chosen =
+        mainSources
+        |> List.choose (fun file -> packageOf file |> Option.map (fun package -> package, file))
+        |> List.groupBy (fst >> fst)
+        |> List.map (fun (id, files) -> id, (snd (fst files.Head), List.map snd files))
+        |> Map
+
+    sourceFiles
+    |> List.collect (fun file ->
+        match packageOf file with
+        | Some(id, root) ->
+            match Map.tryFind id chosen with
+            | Some(chosenRoot, files) when chosenRoot <> root -> files
+            | _ -> [ file ]
+        | None -> [ file ]
+    )
+
 let loadPrecompiledInfo (opts: CrackerOptions) otherOptions sourceFiles =
     // Sources in fable_modules correspond to packages and they're qualified with the version
     // (e.g. fable_modules/Fable.Promise.2.1.0/Promise.fs) so we assume they're the same wherever they are
@@ -1004,7 +1038,10 @@ let getFullProjectOpts (resolver: ProjectCrackerResolver) (opts: CrackerOptions)
 
         let sourcePaths =
             let pkgSources = pkgRefs |> List.collect (fun x -> x.SourcePaths)
-            let refSources = projRefs |> List.collect (fun x -> x.SourceFiles)
+            let refSources =
+                projRefs
+                |> List.collect (fun x -> x.SourceFiles)
+                |> unifyPackageSources mainProj.SourceFiles
 
             pkgSources @ refSources @ mainProj.SourceFiles
             |> List.toArray
