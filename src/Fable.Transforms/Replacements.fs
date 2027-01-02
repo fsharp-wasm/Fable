@@ -718,6 +718,18 @@ let rec equals (com: ICompiler) ctx r equal (left: Expr) (right: Expr) =
         Helper.LibCall(com, "Util", "equals", Boolean, [ left; right ], ?loc = r)
         |> is equal
 
+/// fsharp-wasm (#90): .NET's method `Equals` is not the operator `=`.  It takes NaN as equal to NaN, also inside a record, a union, a tuple, an option or a list
+/// (equivalence-relation semantics); `=` does not.  The WasmGC back end is told which of the two it compiles by the name: `Util.equalsER`.  A type that cannot hold a
+/// NaN, and a Set or a Map (which .NET compares by `=`), keep the node of `=`; the other targets are as before.
+and equalsMethod (com: ICompiler) ctx r (left: Expr) (right: Expr) =
+    let er () =
+        Helper.LibCall(com, "Util", "equalsER", Boolean, [ left; right ], ?loc = r)
+
+    match com.Options.Language, left.Type with
+    | WasmGc, Builtin _ -> equals com ctx r true left right
+    | WasmGc, (Number((Float32 | Float64), _) | GenericParam _ | Any | Tuple _ | List _ | Option _ | DeclaredType _) -> er ()
+    | _ -> equals com ctx r true left right
+
 /// Compare function that will call Util.compare or instance `CompareTo` as appropriate
 and compare (com: ICompiler) ctx r (left: Expr) (right: Expr) =
     let t = Int32.Number
@@ -1738,7 +1750,7 @@ let objects (com: ICompiler) (ctx: Context) r t (i: CallInfo) (thisArg: Expr opt
         match arg1.Type, arg2.Type with
         | Array _, _
         | _, Array _ -> makeEqOp r arg1 arg2 BinaryEqual |> Some
-        | _ -> equals com ctx r true arg1 arg2 |> Some
+        | _ -> equalsMethod com ctx r arg1 arg2 |> Some
     | "GetHashCode", Some arg, _ -> identityHash com r arg |> Some
     | "GetType", Some arg, _ ->
         if arg.Type = Any then
@@ -1753,7 +1765,7 @@ let valueTypes (com: ICompiler) (ctx: Context) r t (i: CallInfo) (thisArg: Expr 
     | ".ctor", _, _ -> typedObjExpr t [] |> Some
     | "ToString", Some arg, _ -> toString com ctx r [ arg ] |> Some
     | "Equals", Some arg1, [ arg2 ]
-    | "Equals", None, [ arg1; arg2 ] -> equals com ctx r true arg1 arg2 |> Some
+    | "Equals", None, [ arg1; arg2 ] -> equalsMethod com ctx r arg1 arg2 |> Some
     | "GetHashCode", Some arg, _ -> structuralHash com r arg |> Some
     | "CompareTo", Some arg1, [ arg2 ] -> compare com ctx r arg1 arg2 |> Some
     | _ -> None
@@ -2324,6 +2336,11 @@ let tuples (com: ICompiler) (ctx: Context) r (t: Type) (i: CallInfo) (thisArg: E
             i.DeclaringEntityFullName.StartsWith("System.ValueTuple", StringComparison.Ordinal)
 
         Value(NewTuple(args, isStruct), r) |> Some
+    // fsharp-wasm (#90): the method `Equals` of a tuple
+    | "Equals", Some x when com.Options.Language = WasmGc ->
+        match args with
+        | [ MaybeCasted y ] -> equalsMethod com ctx r x y |> Some
+        | _ -> None
     | "get_Item1", Some x -> Get(x, TupleIndex 0, t, r) |> Some
     | "get_Item2", Some x -> Get(x, TupleIndex 1, t, r) |> Some
     | "get_Item3", Some x -> Get(x, TupleIndex 2, t, r) |> Some
@@ -2463,6 +2480,7 @@ let lists (com: ICompiler) (ctx: Context) r (t: Type) (i: CallInfo) (thisArg: Ex
     | "get_IsEmpty", Some x, _ -> Test(x, ListTest false, r) |> Some
     | "get_Empty", None, _ -> NewList(None, (genArg com ctx r 0 i.GenericArgs)) |> makeValue r |> Some
     | "Cons", None, [ h; t ] -> NewList(Some(h, t), (genArg com ctx r 0 i.GenericArgs)) |> makeValue r |> Some
+    | "Equals", Some callee, [ other ] when com.Options.Language = WasmGc -> equalsMethod com ctx r callee other |> Some
     | ("GetHashCode" | "Equals" | "CompareTo"), Some callee, _ ->
         Helper.InstanceCall(callee, i.CompiledName, t, args, i.SignatureArgTypes, genArgs = i.GenericArgs, ?loc = r)
         |> Some
@@ -2997,8 +3015,8 @@ let languagePrimitives (com: ICompiler) (ctx: Context) r t (i: CallInfo) (thisAr
         booleanCompare com ctx r left right BinaryGreaterOrEqual |> Some
     | ("GenericEquality" | "GenericEqualityIntrinsic"), [ left; right ] -> equals com ctx r true left right |> Some
     | ("GenericEqualityER" | "GenericEqualityERIntrinsic"), [ left; right ] ->
-        // TODO: In ER mode, equality on two NaNs returns "true".
-        equals com ctx r true left right |> Some
+        // ER mode: two NaNs are equal (WasmGC; the other targets still answer as `=`)
+        equalsMethod com ctx r left right |> Some
     | ("FastEqualsTuple2" | "FastEqualsTuple3" | "FastEqualsTuple4" | "FastEqualsTuple5" | "GenericEqualityWithComparer" | "GenericEqualityWithComparerIntrinsic"),
       [ comp; left; right ] ->
         Helper.InstanceCall(comp, "Equals", t, [ left; right ], i.SignatureArgTypes, ?loc = r)
